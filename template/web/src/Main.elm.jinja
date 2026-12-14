@@ -1,0 +1,176 @@
+module Main exposing (main)
+
+import Browser
+import Browser.Navigation as Nav
+import Html exposing (..)
+import Html.Attributes exposing (..)
+import Http
+import Json.Decode as D
+import Url exposing (Url)
+import Url.Parser as P exposing (Parser)
+
+
+main : Program () Model Msg
+main =
+    Browser.application
+        { init = init
+        , view = view
+        , update = update
+        , subscriptions = \_ -> Sub.none
+        , onUrlRequest = LinkClicked
+        , onUrlChange = UrlChanged
+        }
+
+
+
+-- ROUTE
+
+
+type Route
+    = Home
+    | NotFound
+
+
+routeParser : Parser (Route -> a) a
+routeParser =
+    P.oneOf
+        [ P.map Home P.top
+        ]
+
+
+toRoute : Url -> Route
+toRoute url =
+    Maybe.withDefault NotFound (P.parse routeParser url)
+
+
+
+-- MODEL
+
+
+type Remote a
+    = Loading
+    | Loaded a
+    | Failed String
+
+
+type alias Model =
+    { key : Nav.Key
+    , route : Route
+    , version : Remote String
+    }
+
+
+init : () -> Url -> Nav.Key -> ( Model, Cmd Msg )
+init () url key =
+    ( { key = key, route = toRoute url, version = Loading }
+    , fetchVersion
+    )
+
+
+
+-- UPDATE
+
+
+type Msg
+    = LinkClicked Browser.UrlRequest
+    | UrlChanged Url
+    | GotVersion (Result Http.Error String)
+
+
+update : Msg -> Model -> ( Model, Cmd Msg )
+update msg model =
+    case msg of
+        LinkClicked (Browser.Internal url) ->
+            ( model, Nav.pushUrl model.key (Url.toString url) )
+
+        LinkClicked (Browser.External href) ->
+            ( model, Nav.load href )
+
+        UrlChanged url ->
+            ( { model | route = toRoute url }, Cmd.none )
+
+        GotVersion (Ok v) ->
+            ( { model | version = Loaded v }, Cmd.none )
+
+        GotVersion (Err e) ->
+            ( { model | version = Failed (httpErrorToString e) }, Cmd.none )
+
+
+
+-- HTTP
+
+
+fetchVersion : Cmd Msg
+fetchVersion =
+    Http.get { url = "/api/version", expect = Http.expectJson GotVersion D.string }
+
+
+httpErrorToString : Http.Error -> String
+httpErrorToString e =
+    case e of
+        Http.BadUrl u ->
+            "bad url: " ++ u
+
+        Http.Timeout ->
+            "timeout"
+
+        Http.NetworkError ->
+            "network error"
+
+        Http.BadStatus s ->
+            "status " ++ String.fromInt s
+
+        Http.BadBody b ->
+            "bad body: " ++ b
+
+
+
+-- VIEW
+
+
+title : String
+title =
+    "{{ project_title | replace('"', '\\"') }}"
+
+
+view : Model -> Browser.Document Msg
+view model =
+    { title = title
+    , body =
+        [ header [ class "app-header" ]
+            [ a [ class "app-logo", href "/" ] [ text title ] ]
+        , main_ [ class "app-main" ] [ viewRoute model ]
+        , footer [ class "app-footer" ] [ viewVersion model.version ]
+        ]
+    }
+
+
+viewRoute : Model -> Html Msg
+viewRoute model =
+    case model.route of
+        Home ->
+            section []
+                [ h1 [] [ text title ]
+{%- if project_description %}
+                , p [] [ text "{{ project_description | replace('"', '\\"') }}" ]
+{%- endif %}
+                ]
+
+        NotFound ->
+            section []
+                [ h1 [] [ text "Not found" ]
+                , p [] [ a [ href "/" ] [ text "Home" ] ]
+                ]
+
+
+viewVersion : Remote String -> Html Msg
+viewVersion remote =
+    case remote of
+        Loading ->
+            text ""
+
+        Loaded v ->
+            text v
+
+        Failed err ->
+            span [ class "app-error" ] [ text ("version: " ++ err) ]

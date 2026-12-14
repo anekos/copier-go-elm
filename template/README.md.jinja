@@ -1,0 +1,107 @@
+{%- set P = env_prefix -%}
+# {{ project_title }}
+
+{{ project_description }}
+
+- Backend: Go（JSON API と Elm のビルド成果物を配信）
+- Frontend: Elm
+{%- if use_postgres %}
+- Database: PostgreSQL（テーブルはすべて `{{ db_schema }}` スキーマ）
+{%- endif %}
+
+## 構成
+
+```
+cmd/{{ project_name }}/{{ ' ' * (15 - project_name|length) }}サーバのエントリポイント
+internal/server/    HTTP ハンドラ・ルート表
+{%- if use_postgres %}
+internal/store/     PostgreSQL の読み書き
+db/schema.sql       スキーマ定義（バイナリに埋め込まれ、起動時に適用される）
+{%- endif %}
+web/                Elm フロントエンド（src/ と static/ → dist/）
+scripts/dev.sh      開発用の監視・再ビルドループ
+```
+
+## 開発
+
+必要なもの: Go {{ go_version }}, Elm {{ elm_version }}{% if use_postgres %}, PostgreSQL{% endif %}
+
+```sh
+make build                    # web/dist と bin/{{ project_name }} を作る
+make test                     # go vet / go test / elm make
+make check                    # gofmt / go vet
+cp .env.sample .env           # 接続先などを書く
+make run                      # ビルドして起動
+make dev                      # 変更を監視して作り直しながら起動
+```
+
+設定は `.env`（`make` が読む）、環境変数、コマンドライン（`make dev {{ P }}_LISTEN=:9000`）のどれで渡してもよい。
+優先順位はコマンドライン > `.env` > 環境変数。`.env` は git に入れない。
+`.env` の値は引用符で囲まずに書く（`=` の後ろがそのまま値になる）。
+
+http://localhost:{{ port }}/ を開く。
+{%- if use_postgres %}
+
+起動時に、`{{ db_schema }}` スキーマとテーブルのうち、まだないものだけを作る（`db/schema.sql`、すべて `IF NOT EXISTS`）。
+既存のテーブルやデータを消すことはない。後から足す列は `ADD COLUMN IF NOT EXISTS` で書く。
+スキーマの適用はテーブルのロックを取る。ほかのセッションがテーブルを使っていて 10 秒たっても取れなければ、その旨のエラーで起動をやめる。
+{%- endif %}
+
+`make dev` は、ソースの変更を1秒ごとに確認して作り直す（追加のツールは不要）。Ctrl-C で止まる。
+
+- `web/src`・`web/static`・`web/elm.json` が変わると、Elm を最適化なしでビルドし直す。画面はブラウザで再読み込みする。
+- `cmd`・`internal`{% if use_postgres %}・`db`{% endif %}・`go.mod` が変わると、サーバをビルドし直して再起動する。ビルドに失敗したら前のサーバが動き続ける。
+- `{{ P }}_ELM_DEBUG=1` を付けると、Elm のデバッガを有効にする。
+
+### サーバの設定
+
+フラグか環境変数で指定する（`make` 経由なら `.env` も使える）。
+
+| フラグ          | 環境変数                 | 既定値           |                          |
+|-----------------|--------------------------|------------------|--------------------------|
+| `-listen`       | `{{ P }}_LISTEN`         | `:{{ port }}`    |                          |
+{%- if use_postgres %}
+| `-database-url` | `{{ P }}_DATABASE_URL`   | なし（必須）     | `postgres://user:pass@host:5432/db` |
+{%- endif %}
+| `-web-dir`      | `{{ P }}_WEB_DIR`        | `web/dist`       | Elm のビルド成果物       |
+| —               | `{{ P }}_VERSION`        | `dev`            | バージョン（`make` は最新コミットの "ハッシュ 日時" を渡す） |
+
+### API
+
+| パス                    |                                  |
+|-------------------------|----------------------------------|
+| `GET /api/version`      | サーバのバージョン               |
+| `GET /api/health`       | 動いているか{% if use_postgres %}（DB に ping し、だめなら 503）{% endif %} |
+{%- if use_openapi %}
+| `GET /api/openapi.json` | API の OpenAPI 3.1 文書（ルート表と Go の型から生成） |
+{%- endif %}
+
+API のルートは `internal/server/routes.go` の表にまとめてある{% if use_openapi %}。そこからルーティングと OpenAPI 文書の両方を作る{% endif %}。エンドポイントを足すときはこの表に足す。
+`/api/` 以外のパスは `web/dist` のファイルを返し、なければ `index.html` を返す（SPA）。
+{%- if use_docker %}
+
+## Docker{% if use_nomad %}・デプロイ{% endif %}
+
+```sh
+make image     # イメージを作る（バージョンは最新コミットの "ハッシュ 日時"）
+make push      # レジストリ（{{ P }}_REGISTRY）に push
+{%- if use_nomad %}
+make deploy    # push して、サーバの Nomad ロールを更新し、ジョブを再起動
+{%- endif %}
+```
+
+| 変数                     | 既定値                     |                                   |
+|--------------------------|----------------------------|-----------------------------------|
+| `{{ P }}_REGISTRY`       | `{{ docker_registry }}`    | push 先のレジストリ               |
+{%- if use_nomad %}
+| `{{ P }}_NOMAD_ROLE`     | `{{ nomad_role }}`         | `update-role` に渡すロール        |
+| `{{ P }}_NOMAD_JOB`      | `{{ nomad_job }}`          | 再起動する Nomad のジョブ         |
+| `{{ P }}_SERVER_REPO`    | `{{ server_repo }}`        | `make update-role` を実行する場所 |
+{%- endif %}
+
+手で動かすなら:
+
+```sh
+docker run{% if use_postgres %} -e {{ P }}_DATABASE_URL=postgres://user:pass@host/dbname{% endif %} -p {{ port }}:{{ port }} {{ project_name }}
+```
+{%- endif %}

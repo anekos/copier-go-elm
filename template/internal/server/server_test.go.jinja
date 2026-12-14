@@ -1,0 +1,84 @@
+package server
+
+import (
+{%- if use_openapi %}
+	"encoding/json"
+{%- endif %}
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func newTestServer(t *testing.T) *Server {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!-- index -->"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.js"), []byte("// main"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return New(Config{WebDir: dir, Version: "test"}{% if use_postgres %}, nil{% endif %})
+}
+
+func get(t *testing.T, h http.Handler, path string) (int, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	body, _ := io.ReadAll(rec.Body)
+	return rec.Code, string(body)
+}
+
+func TestVersion(t *testing.T) {
+	code, body := get(t, newTestServer(t).Handler(), "/api/version")
+	if code != http.StatusOK || strings.TrimSpace(body) != `"test"` {
+		t.Errorf("GET /api/version = %d %q", code, body)
+	}
+}
+
+func TestStatic(t *testing.T) {
+	h := newTestServer(t).Handler()
+	for path, want := range map[string]string{
+		"/":          "<!-- index -->",
+		"/main.js":   "// main",
+		"/some/page": "<!-- index -->", // SPA: unknown paths are the index
+	} {
+		if code, body := get(t, h, path); code != http.StatusOK || body != want {
+			t.Errorf("GET %s = %d %q, want %q", path, code, body, want)
+		}
+	}
+	if code, _ := get(t, h, "/api/nothing"); code != http.StatusNotFound {
+		t.Errorf("GET /api/nothing = %d, want 404", code)
+	}
+}
+{%- if use_openapi %}
+
+// The OpenAPI document is made of the routes the mux serves: every one of
+// them must be there.
+func TestOpenAPIDocument(t *testing.T) {
+	s := newTestServer(t)
+	doc, err := s.openAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		OpenAPI string                    `json:"openapi"`
+		Paths   map[string]map[string]any `json:"paths"`
+	}
+	if err := json.Unmarshal(doc, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(spec.OpenAPI, "3.1") {
+		t.Errorf("openapi = %q", spec.OpenAPI)
+	}
+	for _, rt := range s.routes() {
+		if _, ok := spec.Paths[rt.path][strings.ToLower(rt.method)]; !ok {
+			t.Errorf("%s %s is not in the document", rt.method, rt.path)
+		}
+	}
+}
+{%- endif %}

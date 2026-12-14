@@ -1,0 +1,39 @@
+// Package store reads and writes the data in PostgreSQL (schema `{{ db_schema }}`).
+package store
+
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"{{ module_name }}/db"
+)
+
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+// Open connects to the database and creates the schema and tables if missing.
+func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	pool, err := pgxpool.New(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	if err := db.EnsureSchema(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return &Store{pool: pool}, nil
+}
+
+func (s *Store) Close() { s.pool.Close() }
+
+// Ping checks the connection to the database.
+func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+
+var ErrNotFound = errors.New("not found")

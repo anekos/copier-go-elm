@@ -1,0 +1,88 @@
+// {{ project_name }} serves the JSON API and the Elm frontend.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+{%- if use_postgres %}
+	"fmt"
+{%- endif %}
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"{{ module_name }}/internal/server"
+{%- if use_postgres %}
+	"{{ module_name }}/internal/store"
+{%- endif %}
+)
+
+func env(key, fallback string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return fallback
+}
+
+func main() {
+	listen := flag.String("listen", env("{{ env_prefix }}_LISTEN", ":{{ port }}"), "listen address ({{ env_prefix }}_LISTEN)")
+{%- if use_postgres %}
+	databaseURL := flag.String("database-url", env("{{ env_prefix }}_DATABASE_URL", ""), "PostgreSQL connection URL, e.g. postgres://user:pass@host:5432/dbname ({{ env_prefix }}_DATABASE_URL; required)")
+{%- endif %}
+	webDir := flag.String("web-dir", env("{{ env_prefix }}_WEB_DIR", "web/dist"), "directory holding the built frontend ({{ env_prefix }}_WEB_DIR)")
+	flag.Parse()
+{%- if use_postgres %}
+
+	if *databaseURL == "" {
+		fmt.Fprintln(os.Stderr, "-database-url (or {{ env_prefix }}_DATABASE_URL) is required")
+		flag.Usage()
+		os.Exit(2)
+	}
+{%- endif %}
+
+	if err := run(*listen, {% if use_postgres %}*databaseURL, {% endif %}*webDir); err != nil {
+		slog.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(listen, {% if use_postgres %}databaseURL, {% endif %}webDir string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if _, err := os.Stat(filepath.Join(webDir, "index.html")); err != nil {
+		return err
+	}
+{%- if use_postgres %}
+
+	st, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+{%- endif %}
+
+	srv := server.New(server.Config{
+		WebDir:  webDir,
+		Version: env("{{ env_prefix }}_VERSION", "dev"),
+	}{% if use_postgres %}, st{% endif %})
+
+	httpServer := &http.Server{Addr: listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = httpServer.Shutdown(shutdownCtx)
+	}()
+
+	slog.Info("listening", "addr", listen, "web-dir", webDir)
+	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}

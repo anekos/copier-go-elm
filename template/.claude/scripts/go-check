@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+
+set -euC
+# set -o pipefail
+
+INPUT=$(cat)
+
+# 既に Stop hook が動いている場合はスキップ
+if echo "$INPUT" | jq -e '.stop_hook_active == true' > /dev/null 2>&1
+then
+  exit 0
+fi
+
+changed=$( (git diff --name-only HEAD; git ls-files --others --exclude-standard) 2>/dev/null | sort -u)
+
+if echo "$changed" | grep -q '\.go$'
+then
+  echo "$changed" | grep '\.go$' | xargs -r gofmt -l -w
+  go vet ./...
+fi
+
+if echo "$changed" | grep -q '^web/'
+then
+  (cd web && elm make src/Main.elm --output=/dev/null)
+fi

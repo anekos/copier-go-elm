@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+
+set -euC
+# set -o pipefail
+
+INPUT=$(cat)
+
+# 既に Stop hook が動いている場合はスキップ
+if echo "$INPUT" | jq -e '.stop_hook_active == true' > /dev/null 2>&1
+then
+  exit 0
+fi
+
+changed=$( (git diff --name-only HEAD; git ls-files --others --exclude-standard) 2>/dev/null | sort -u)
+
+if echo "$changed" | grep -qE '\.go$|^go\.(mod|sum)$|\.sql$'
+then
+  go test ./...
+fi

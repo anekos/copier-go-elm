@@ -1,0 +1,88 @@
+{%- set P = env_prefix -%}
+# Settings come from .env (see .env.sample), the environment, or the command line
+# (make dev {{ P }}_LISTEN=...). Every {{ P }}_* variable is exported to the commands.
+-include .env
+
+# "83ff9e7 2026-11-27 17:20": the last commit, in Japan time.
+{{ P }}_VERSION ?= $(shell TZ=Asia/Tokyo git log -1 --format='%h %cd' --date=format-local:'%Y-%m-%d %H:%M' 2>/dev/null || echo dev)
+{%- if use_docker %}
+{{ P }}_DOCKER_IMAGE ?= {{ project_name }}
+{{ P }}_REGISTRY ?= {{ docker_registry }}
+{%- if use_nomad %}
+
+# Deployment (make deploy)
+{{ P }}_NOMAD_ROLE ?= {{ nomad_role }}
+{{ P }}_NOMAD_JOB ?= {{ nomad_job }}
+{{ P }}_SERVER_REPO ?= {{ server_repo }}
+{%- endif %}
+{%- endif %}
+
+export $(filter {{ P }}_%,$(.VARIABLES))
+
+ELM_SRCS = $(shell find web/src -name '*.elm')
+STATIC = $(wildcard web/static/*)
+
+.PHONY: all
+all: build
+
+.PHONY: build
+build: web bin/{{ project_name }}
+
+.PHONY: web
+web: web/dist/main.js $(patsubst web/static/%,web/dist/%,$(STATIC))
+
+web/dist/main.js: $(ELM_SRCS) web/elm.json
+	cd web && elm make src/Main.elm --optimize --output=dist/main.js
+
+web/dist/%: web/static/%
+	@mkdir -p web/dist
+	cp $< $@
+
+.PHONY: bin/{{ project_name }}
+bin/{{ project_name }}:
+	go build -o $@ ./cmd/{{ project_name }}
+
+.PHONY: check
+check:
+	gofmt -l -w .
+	go vet ./...
+
+.PHONY: test
+test:
+	go vet ./...
+	go test ./...
+	cd web && elm make src/Main.elm --output=/dev/null
+
+.PHONY: run
+run: build
+	./bin/{{ project_name }}
+
+# Local development: rebuilds the frontend / restarts the server on changes.
+.PHONY: dev
+dev:
+	./scripts/dev.sh
+{%- if use_docker %}
+
+# Docker image
+.PHONY: image
+image:
+	docker build --network=host -t '$({{ P }}_DOCKER_IMAGE)' --build-arg {{ P }}_VERSION='$({{ P }}_VERSION)' .
+
+# Push the image to the registry.
+.PHONY: push
+push: image
+	docker tag '$({{ P }}_DOCKER_IMAGE)' '$({{ P }}_REGISTRY)/$({{ P }}_DOCKER_IMAGE)'
+	docker push '$({{ P }}_REGISTRY)/$({{ P }}_DOCKER_IMAGE)'
+{%- if use_nomad %}
+
+# Push, update the Nomad role on the server and restart the job.
+.PHONY: deploy
+deploy: push
+	$(MAKE) -C '$({{ P }}_SERVER_REPO)' update-role ROLE='$({{ P }}_NOMAD_ROLE)'
+	nomad job restart -on-error=fail '$({{ P }}_NOMAD_JOB)'
+{%- endif %}
+{%- endif %}
+
+.PHONY: clean
+clean:
+	rm -rf bin web/dist web/elm-stuff

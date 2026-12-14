@@ -1,0 +1,47 @@
+{%- set P = env_prefix -%}
+# --- Elm frontend ---
+FROM debian:bookworm-slim AS web
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL https://github.com/elm/compiler/releases/download/{{ elm_version }}/elm-{{ elm_version }}-linux-x64.gz \
+    | gunzip > /usr/local/bin/elm \
+    && chmod +x /usr/local/bin/elm
+
+WORKDIR /web
+COPY web/elm.json ./
+COPY web/src ./src
+RUN elm make src/Main.elm --optimize --output=dist/main.js
+COPY web/static/ ./dist/
+
+# --- Go server ---
+FROM golang:{{ go_version }} AS server
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+{%- if use_postgres %}
+COPY db ./db
+{%- endif %}
+COPY internal ./internal
+RUN CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o /{{ project_name }} ./cmd/{{ project_name }}
+
+# --- Runtime ---
+FROM gcr.io/distroless/static-debian12:nonroot
+
+COPY --from=server /{{ project_name }} /app/{{ project_name }}
+COPY --from=web /web/dist /app/web
+
+ARG {{ P }}_VERSION=unknown
+ENV {{ P }}_VERSION=${{ P }}_VERSION \
+    {{ P }}_LISTEN=:{{ port }} \
+    {{ P }}_WEB_DIR=/app/web
+{%- if use_postgres %}
+
+# {{ P }}_DATABASE_URL must be given at run time, e.g.
+#   docker run -e {{ P }}_DATABASE_URL=postgres://user:pass@db/dbname -p {{ port }}:{{ port }} {{ project_name }}
+{%- endif %}
+EXPOSE {{ port }}
+ENTRYPOINT ["/app/{{ project_name }}"]

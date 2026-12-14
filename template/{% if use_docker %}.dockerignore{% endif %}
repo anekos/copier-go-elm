@@ -1,0 +1,6 @@
+.git
+.claude
+bin
+web/dist
+web/elm-stuff
+.env

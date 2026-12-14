@@ -1,0 +1,104 @@
+_subdirectory: template
+_min_copier_version: "9.0.0"
+
+project_name:
+  type: str
+  help: "プロジェクト名（バイナリ名・Go のモジュール名に使う。例: pen-manager）"
+  validator: >-
+    {% if not (project_name | regex_search('^[a-z][a-z0-9-]*$')) %}
+    小文字の英数字とハイフンで、英字から始めてください
+    {% endif %}
+
+project_title:
+  type: str
+  help: "画面やタブに出す名前（例: ペマネ）"
+  default: "{{ project_name }}"
+
+project_description:
+  type: str
+  help: "短い説明"
+  default: ""
+
+module_name:
+  type: str
+  help: "Go のモジュール名"
+  default: "{{ project_name }}"
+
+env_prefix:
+  type: str
+  help: "設定の環境変数の接頭辞（例: PEN なら PEN_LISTEN, PEN_DATABASE_URL）"
+  default: "{{ project_name | upper | replace('-', '_') }}"
+  validator: >-
+    {% if not (env_prefix | regex_search('^[A-Z][A-Z0-9_]*$')) %}
+    大文字の英数字とアンダースコアで書いてください
+    {% endif %}
+
+port:
+  type: int
+  help: "待ち受けるポート"
+  default: 8080
+
+go_version:
+  type: str
+  help: "Go のバージョン（go.mod と Dockerfile）"
+  default: "1.27"
+
+elm_version:
+  type: str
+  help: "Elm のバージョン"
+  default: "0.19.2"
+
+use_postgres:
+  type: bool
+  help: "PostgreSQL を使う？（起動時にスキーマを適用する db/schema.sql と internal/store を作る）"
+  default: true
+
+db_schema:
+  type: str
+  help: "テーブルを置く PostgreSQL のスキーマ名"
+  default: "{{ project_name | replace('-', '_') }}"
+  when: "{{ use_postgres }}"
+
+use_openapi:
+  type: bool
+  help: "ルート表から OpenAPI 3.1 文書（GET /api/openapi.json）を作る？"
+  default: true
+
+use_docker:
+  type: bool
+  help: "Dockerfile と make image / push を作る？"
+  default: true
+
+docker_registry:
+  type: str
+  help: "make push の push 先レジストリ"
+  default: irmagi.local.anekos.com:5000
+  when: "{{ use_docker }}"
+
+use_nomad:
+  type: bool
+  help: "make deploy（Nomad ロールの更新とジョブの再起動）を作る？"
+  default: true
+  when: "{{ use_docker }}"
+
+nomad_role:
+  type: str
+  help: "update-role に渡すロール"
+  default: "nomad_{{ project_name | replace('-', '_') }}"
+  when: "{{ use_docker and use_nomad }}"
+
+nomad_job:
+  type: str
+  help: "再起動する Nomad のジョブ"
+  default: "{{ project_name }}"
+  when: "{{ use_docker and use_nomad }}"
+
+server_repo:
+  type: str
+  help: "make update-role を実行するリポジトリ"
+  default: "$(HOME)/forge/server/irmagi"
+  when: "{{ use_docker and use_nomad }}"
+
+_tasks:
+  - command: "git init ."
+  - command: "go mod tidy"

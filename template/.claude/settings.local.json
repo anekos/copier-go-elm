@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(go mod tidy:*)",
+      "Bash(gofmt:*)",
+      "Bash(elm make:*)",
+      "Bash(make build:*)",
+      "Bash(make test:*)",
+      "Bash(make check:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": ".claude/scripts/go-check 1>&2 || exit 2"
+          },
+          {
+            "type": "command",
+            "command": ".claude/scripts/go-test 1>&2 || exit 2"
+          }
+        ]
+      }
+    ]
+  }
+}

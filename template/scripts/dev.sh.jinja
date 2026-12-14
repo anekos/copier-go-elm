@@ -1,0 +1,92 @@
+{%- set P = env_prefix -%}
+#!/usr/bin/env bash
+# Local development loop: builds the Elm frontend and the Go server, runs the
+# server, and rebuilds whenever sources change (polling, no extra tools needed).
+#
+#   Elm / static changes -> rebuild web/dist (reload the browser)
+#   Go changes           -> rebuild and restart the server
+#
+# Environment: {% if use_postgres %}{{ P }}_DATABASE_URL, {% endif %}{{ P }}_LISTEN, ..., {{ P }}_ELM_DEBUG=1 (Elm debugger)
+set -u
+
+cd "$(dirname "$0")/.."
+
+bin=bin/{{ project_name }}-dev
+server_pid=
+
+log() { printf '\033[36m[dev]\033[0m %s\n' "$*"; }
+
+for cmd in elm go; do
+  if ! command -v "$cmd" >/dev/null; then
+    log "$cmd is not found in PATH"
+    exit 1
+  fi
+done
+
+signature() {
+  find "$@" -type f -printf '%T@ %s %p\n' 2>/dev/null | sort | md5sum
+}
+
+build_web() {
+  local flags=()
+  [[ ${ {{- P }}_ELM_DEBUG:-} == 1 ]] && flags+=(--debug)
+  mkdir -p web/dist
+  cp -r web/static/. web/dist/
+  local status=0
+  (cd web && elm make src/Main.elm "${flags[@]}" --output=dist/main.js) || status=$?
+  if ((status == 0)); then
+    log 'web: built'
+  else
+    log "web: build failed (elm make exited with $status; its message is above)"
+  fi
+}
+
+build_go() {
+  if go build -o "$bin" ./cmd/{{ project_name }}; then
+    log 'server: built'
+  else
+    log 'server: build failed (keeping the previous one)'
+    return 1
+  fi
+}
+
+stop_server() {
+  if [[ -n $server_pid ]]; then
+    kill "$server_pid" 2>/dev/null
+    wait "$server_pid" 2>/dev/null
+    server_pid=
+  fi
+}
+
+start_server() {
+  stop_server
+  [[ -x $bin ]] || return
+  {{ P }}_VERSION=dev {{ P }}_WEB_DIR=web/dist "$bin" &
+  server_pid=$!
+  log "server: started (pid $server_pid) on http://localhost${ {{- P }}_LISTEN:-:{{ port }}}/"
+}
+
+trap 'stop_server; exit 0' INT TERM
+trap stop_server EXIT
+
+go_dirs=(cmd internal{% if use_postgres %} db{% endif %} go.mod go.sum)
+
+web_sig=$(signature web/src web/static web/elm.json)
+go_sig=$(signature "${go_dirs[@]}")
+build_web
+build_go
+start_server
+
+while sleep 1; do
+  sig=$(signature web/src web/static web/elm.json)
+  if [[ $sig != "$web_sig" ]]; then
+    web_sig=$sig
+    build_web
+  fi
+
+  sig=$(signature "${go_dirs[@]}")
+  if [[ $sig != "$go_sig" ]]; then
+    go_sig=$sig
+    build_go && start_server
+  fi
+done

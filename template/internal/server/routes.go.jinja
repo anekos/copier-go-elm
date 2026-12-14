@@ -1,0 +1,126 @@
+package server
+
+import (
+	"net/http"
+{%- if use_openapi %}
+	"reflect"
+	"strings"
+
+	"github.com/swaggest/jsonschema-go"
+	"github.com/swaggest/openapi-go"
+	"github.com/swaggest/openapi-go/openapi31"
+{%- endif %}
+)
+
+// route is an endpoint of the API: {% if use_openapi %}the mux serves it, and the OpenAPI
+// document describes it, from the same table. Add an endpoint here.{% else %}the mux serves the table. Add an endpoint here.{% endif %}
+type route struct {
+	method, path string
+	summary      string
+	tag          string
+	handler      http.HandlerFunc
+	request      any   // the path and query parameters and the JSON body; nil: none
+	response     any   // the JSON body of the answer; nil: none (204)
+	status       int   // of the answer; 0: 200, or 204 without a response
+	errors       []int // the error statuses it may answer
+}
+
+func (s *Server) routes() []route {
+	return []route{
+		{method: "GET", path: "/api/version", tag: "misc", summary: "The version of the server", handler: s.handleVersion, response: ""},
+		{method: "GET", path: "/api/health", tag: "misc", summary: "Whether the server{% if use_postgres %} and the database{% endif %} work", handler: s.handleHealth, response: health{}, errors: []int{503}},
+{%- if use_openapi %}
+		{method: "GET", path: "/api/openapi.json", tag: "misc", summary: "This document", handler: s.handleOpenAPI, response: map[string]any{}},
+{%- endif %}
+	}
+}
+
+// apiError is the body of an error answer other than 404.
+type apiError struct {
+	Field   string `json:"field,omitempty"`
+	Message string `json:"message"`
+}
+{%- if use_openapi %}
+
+// openAPIDocument builds the OpenAPI document of the routes.
+func openAPIDocument(routes []route, version string) ([]byte, error) {
+	r := openapi31.NewReflector()
+	r.Spec.Info.WithTitle("{{ project_name }}").WithVersion(version)
+	r.Spec.WithServers(openapi31.Server{URL: "/"})
+	// A pointer to a struct may be null: {"anyOf": [{"$ref": ...}, {"type": "null"}]}.
+	js := r.JSONSchemaReflector()
+	js.DefaultOptions = append(js.DefaultOptions, jsonschema.InterceptNullability(func(p jsonschema.InterceptNullabilityParams) {
+		if p.Type.Kind() != reflect.Pointer || p.Type.Elem().Kind() != reflect.Struct || p.Schema.Ref == nil {
+			return
+		}
+		ref := (&jsonschema.Schema{}).WithRef(*p.Schema.Ref)
+		null := (&jsonschema.Schema{}).WithType(jsonschema.Null.Type())
+		*p.Schema = jsonschema.Schema{AnyOf: []jsonschema.SchemaOrBool{ref.ToSchemaOrBool(), null.ToSchemaOrBool()}}
+	}))
+	for _, rt := range routes {
+		oc, err := r.NewOperationContext(rt.method, rt.path)
+		if err != nil {
+			return nil, err
+		}
+		oc.SetID(operationID(rt.method, rt.path))
+		oc.SetSummary(rt.summary)
+		oc.SetTags(rt.tag)
+		if rt.request != nil {
+			oc.AddReqStructure(rt.request)
+		}
+		status := rt.status
+		switch {
+		case rt.response != nil:
+			if status == 0 {
+				status = http.StatusOK
+			}
+			oc.AddRespStructure(rt.response, openapi.WithHTTPStatus(status))
+		default:
+			oc.AddRespStructure(nil, openapi.WithHTTPStatus(http.StatusNoContent))
+		}
+		for _, code := range rt.errors {
+			if code == http.StatusNotFound {
+				oc.AddRespStructure(nil, openapi.WithHTTPStatus(code), openapi.WithContentType("text/plain"))
+			} else {
+				oc.AddRespStructure(apiError{}, openapi.WithHTTPStatus(code))
+			}
+		}
+		if err := r.AddOperation(oc); err != nil {
+			return nil, err
+		}
+	}
+	return r.Spec.MarshalJSON()
+}
+
+// operationID names an operation by its method and path:
+// "PUT /api/items/{id}/tags/{tag}" is "putItemsTagsByIdTag".
+func operationID(method, path string) string {
+	id := strings.ToLower(method)
+	var params []string
+	for _, seg := range strings.Split(strings.TrimPrefix(path, "/api/"), "/") {
+		if strings.HasPrefix(seg, "{") {
+			params = append(params, strings.Trim(seg, "{}"))
+		} else {
+			id += strings.ToUpper(seg[:1]) + seg[1:]
+		}
+	}
+	for i, p := range params {
+		if i == 0 {
+			id += "By"
+		}
+		id += strings.ToUpper(p[:1]) + p[1:]
+	}
+	return strings.ReplaceAll(id, ".json", "")
+}
+
+// handleOpenAPI serves the OpenAPI document (built once).
+func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
+	doc, err := s.openAPI()
+	if err != nil {
+		s.serverError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(doc)
+}
+{%- endif %}
