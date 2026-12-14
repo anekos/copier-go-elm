@@ -57,6 +57,16 @@ test:
 run: build
 	./bin/{{ project_name }}
 
+# Open the app in the browser. Start it first with make run or make dev.
+# A listen address without a host (:{{ port }}) opens localhost.
+OPEN_LISTEN = $(or $({{ P }}_LISTEN),:{{ port }})
+OPEN_URL = http://$(if $(filter :%,$(OPEN_LISTEN)),localhost)$(OPEN_LISTEN)/
+OPENER ?= $(shell command -v xdg-open 2>/dev/null || echo open)
+
+.PHONY: open
+open:
+	$(OPENER) '$(OPEN_URL)'
+
 # Local development: rebuilds the frontend / restarts the server on changes.
 .PHONY: dev
 dev:
